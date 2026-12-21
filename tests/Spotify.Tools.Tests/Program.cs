@@ -227,7 +227,32 @@ Console.WriteLine("PASS invalid arguments rejected before provider access");
     f.Backend.State = null;
     foreach (var (operation, json) in new[] { ("toggle_playback", "{}"), ("add_to_favorites", "{}"), ("seek_playback", "{\"target\":\"middle\"}"), ("volume", "{\"type\":\"set\",\"value\":30}") })
         Check((await f.Call(operation, json)).IsError, "Missing playback state accepted");
-    Console.WriteLine("PASS domain errors and ambiguous device safety");
+    Check((await f.Call("skip", "{\"direction\":\"next\"}")).IsError, "Missing playback state accepted for skip");
+
+    // Repeat-track mode blocks skip (both directions) without calling Spotify skip, and adds a note on queue_track.
+    var repeatFixture = new Fixture();
+    repeatFixture.Backend.State!.RepeatState = "track";
+    foreach (var direction in new[] { "next", "previous" })
+    {
+        var skipResult = await repeatFixture.Call("skip", JsonSerializer.Serialize(new { direction }));
+        Check(skipResult.IsError && skipResult.Text.Contains("'track'") && skipResult.Text.Contains("spotify_repeat_mode") && skipResult.Text.Contains("spotify_seek_playback"), "Repeat-track skip was not blocked with actionable guidance: " + direction);
+    }
+    Check(!repeatFixture.Backend.Calls.Any(c => c.Name == "SkipToPreviousOrNextTrack"), "Repeat-track skip still sent skip command to Spotify");
+    var queuedUnderRepeat = await repeatFixture.Call("queue_track", "{\"selection\":\"spotify:track:1234567890123456789012\"}");
+    Check(!queuedUnderRepeat.IsError && queuedUnderRepeat.Text.Contains("repeat mode is currently set to 'track'") && queuedUnderRepeat.Text.Contains("will not start automatically"), "Repeat-track queue note missing");
+    Check(repeatFixture.Backend.Calls.Count(c => c.Name == "QueueTrack") == 1, "QueueTrack did not run under repeat-track");
+
+    foreach (var mode in new[] { "off", "context" })
+    {
+        var okFixture = new Fixture();
+        okFixture.Backend.State!.RepeatState = mode;
+        var nextOk = await okFixture.Call("skip", "{\"direction\":\"next\"}");
+        var prevOk = await okFixture.Call("skip", "{\"direction\":\"previous\"}");
+        var queueOk = await okFixture.Call("queue_track", "{\"selection\":\"spotify:track:1234567890123456789012\"}");
+        Check(!nextOk.IsError && !prevOk.IsError && okFixture.Backend.Calls.Count(c => c.Name == "SkipToPreviousOrNextTrack") == 2, "Normal skip blocked for repeat mode " + mode);
+        Check(!queueOk.IsError && !queueOk.Text.Contains("single-track repeat"), "Spurious repeat-track note on queue for repeat mode " + mode);
+    }
+    Console.WriteLine("PASS domain errors, repeat-track skip guard/queue note, and ambiguous device safety");
 }
 
 {

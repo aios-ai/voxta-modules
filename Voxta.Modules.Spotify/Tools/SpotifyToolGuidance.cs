@@ -18,6 +18,16 @@ internal static class SpotifyToolGuidance
                 + (Has("search") ? " Search first when no user-supplied URI is available." : "Search is disabled; if no retained Selection or user-supplied URI is available, ask the user to supply a URI or enable search."));
         if (SpotifyToolCatalog.Choices.Any(c => selected.Contains(c.Name) && c.Name is not ("spotify_search" or "spotify_get_playlists" or "spotify_list_devices")))
             rules.Add("Trust tool results. An accepted command does not necessarily confirm playback or a requested state change. Never automatically retry state-changing commands or report unconfirmed changes as successful.");
+        if (Has("skip"))
+        {
+            var changeRepeat = Has("repeat_mode")
+                ? "change repeat mode to 'off' or 'context' with spotify_repeat_mode (or ask the user first)"
+                : "ask the user to change repeat mode from single-track repeat in Spotify";
+            var restartHint = Has("seek_playback")
+                ? " To restart the current track from the beginning, use spotify_seek_playback."
+                : "";
+            rules.Add($"When Spotify repeat mode is 'track' (single-track repeat), skipping next or previous would only restart the current track; spotify_skip blocks the skip rather than silently changing repeat mode. If the user wants a different song, {changeRepeat} before skipping.{restartHint}");
+        }
         if (Has("list_devices") || Has("transfer_to_device"))
         {
             var capability = Has("list_devices") && Has("transfer_to_device") ? "device discovery and transfer"

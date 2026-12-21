@@ -218,6 +218,13 @@ inventory and native storage in Voxta. Disconnected-only status behavior still n
   Old card settings migrate conservatively: disabling either old direction disables the combined tool;
   an explicit combined-tool card takes precedence. An old explicit `Tools` selection enables the combined
   tool only if both directions were selected. Direction-specific description overrides are not copied.
+  Before skipping, `spotify_skip` checks fresh playback state: when Spotify repeat mode is `track`
+  (single-track repeat), it blocks the skip instead of silently changing repeat mode or restarting the same
+  song, and guides the assistant to change repeat mode (`off`/`context`) or ask the user first (or use
+  `spotify_seek_playback` to restart the current track). When `spotify_queue_track` succeeds while repeat
+  mode is `track`, it appends a note that the queued track will not start automatically until repeat mode
+  changes. `SpotifyPlaybackMonitor` also publishes `Spotify Playback Modes` (repeat mode and shuffle state)
+  from the polled `CurrentlyPlayingContext` with no extra API calls.
 - Shuffle commands are sent once, then confirmed by up to five playback-state reads at 400 ms intervals.
   Success requires an active device and the requested shuffle state. Accepted but unchanged or missing-player
   observations return explicit unconfirmed feedback. Tools must not claim success, retry automatically, or

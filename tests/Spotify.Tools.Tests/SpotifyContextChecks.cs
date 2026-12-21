@@ -55,16 +55,21 @@ internal static class SpotifyContextChecks
         Check(Context("Spotify Tool Guidance").Contains("Never automatically retry") && !Context("Spotify Tool Guidance").Contains("device discovery"), "Enabled-tool guidance missing or device opt-out ignored");
         Check(Context("Spotify Active Device").Contains("Computer") && Context("Spotify Status").Contains("paused"), "Paused active player not recognized");
         Check(session.Contexts.All(c => !c.Text.Contains("private-pc-id")), "Internal device ID exposed in context");
-        f.Backend.State = new() { Device = new() { Name = "Other Computer", Id = "other", Type = "Computer", IsActive = true, VolumePercent = 50 }, IsPlaying = true };
+        f.Backend.State = new() { Device = new() { Name = "Other Computer", Id = "other", Type = "Computer", IsActive = true, VolumePercent = 50 }, IsPlaying = true, RepeatState = "track", ShuffleState = true };
         await monitor.RefreshAsync(default);
         await CheckAvailability(true);
         Check(Context("Spotify Active Device").Contains("Other Computer") && Context("Spotify Status").Contains("playing"), "Device switch with same volume not published");
+        Check(Context("Spotify Playback Modes").Contains("Spotify repeat mode: track") && Context("Spotify Playback Modes").Contains("skipping next or previous will only restart the current track") && Context("Spotify Playback Modes").Contains("Shuffle: on"), "Repeat-track and shuffle context missing");
+        f.Backend.State = new() { Device = new() { Name = "Other Computer", Id = "other", Type = "Computer", IsActive = true, VolumePercent = 50 }, IsPlaying = true, RepeatState = "context", ShuffleState = false };
+        await monitor.RefreshAsync(default);
+        Check(Context("Spotify Playback Modes").Contains("Spotify repeat mode: context") && !Context("Spotify Playback Modes").Contains("restart the current track") && Context("Spotify Playback Modes").Contains("Shuffle: off"), "Repeat-context/shuffle update not published");
         Check(!Context("Spotify Status").Contains("temporarily unavailable"), "Startup guidance retained with active player");
         Check(session.Contexts.Single(c => c.Name == "Spotify Status").Id == contextId, "Context identity changed");
         f.Backend.State = null;
         await monitor.RefreshAsync(default);
         await CheckAvailability(false);
         Check(session.Contexts.All(c => c.Name != "Spotify Active Device"), "Stale active device retained");
+        Check(session.Contexts.All(c => c.Name != "Spotify Playback Modes"), "Stale playback modes retained");
         Check(session.Contexts.All(c => c.Name != "Spotify Last Command"), "Last command context retained");
 
         f.Backend.OnCall = name => { if (name == "GetCurrentPlaybackState") throw new Exception("secret-error"); };

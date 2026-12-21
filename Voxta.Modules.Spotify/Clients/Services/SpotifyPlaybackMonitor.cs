@@ -110,6 +110,22 @@ public class SpotifyPlaybackMonitor(
                     "Spotify Volume",
                     $"Spotify volume: {device.VolumePercent.Value}%.");
             }
+
+            var repeatMode = playbackState.RepeatState?.Trim().ToLowerInvariant();
+            if (repeatMode is "track" or "context" or "off")
+            {
+                var repeatText = repeatMode switch
+                {
+                    "track" => "track (repeating the current track; skipping next or previous will only restart the current track instead of changing songs, and queued tracks will not start automatically until repeat mode changes)",
+                    "context" => "context (repeating the current album or playlist)",
+                    _ => "off",
+                };
+                AddContext(
+                    contexts,
+                    "playback_modes",
+                    "Spotify Playback Modes",
+                    $"Spotify repeat mode: {repeatText}. Shuffle: {(playbackState.ShuffleState ? "on" : "off")}.");
+            }
         }
 
         if (playbackState?.Item is FullTrack track)

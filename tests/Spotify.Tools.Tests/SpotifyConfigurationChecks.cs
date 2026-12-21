@@ -125,7 +125,11 @@ internal static class SpotifyConfigurationChecks
         var playOnly = SpotifyToolGuidance.Build(new HashSet<string> { "spotify_play_music" });
         Check(playOnly.Contains("Search is disabled") && !playOnly.Contains("spotify_queue_track") && !playOnly.Contains("device discovery"), "Guidance references disabled capabilities");
         var listOnly = SpotifyToolGuidance.Build(new HashSet<string> { "spotify_list_devices" });
-        Check(listOnly.Contains("device discovery only") && !listOnly.Contains("transfer"), "Discovery-only guidance offers disabled transfer");
+        Check(listOnly.Contains("device discovery only") && !listOnly.Contains("transfer") && !listOnly.Contains("repeat mode is 'track'"), "Discovery-only guidance offers disabled transfer or skip guidance");
+        var skipOnly = SpotifyToolGuidance.Build(new HashSet<string> { "spotify_skip" });
+        Check(skipOnly.Contains("repeat mode is 'track'") && !skipOnly.Contains("spotify_repeat_mode") && !skipOnly.Contains("spotify_seek_playback"), "Skip-only guidance references disabled repeat/seek tools");
+        var skipWithRepeatAndSeek = SpotifyToolGuidance.Build(new HashSet<string> { "spotify_skip", "spotify_repeat_mode", "spotify_seek_playback" });
+        Check(skipWithRepeatAndSeek.Contains("spotify_repeat_mode") && skipWithRepeatAndSeek.Contains("spotify_seek_playback"), "Skip guidance missing enabled repeat/seek helpers");
         var fields = await new ModuleConfigurationProvider(null!, new SpotifyOAuthFlows()).GetModuleConfigurationFieldsAsync(null!, empty, default);
         Check(fields.OfType<FormAuthorizeField>().Single().Name == "SpotifyAccount", "Missing account field");
         Check(fields.OfType<FormInvokeActionField>().Single().Name == ModuleConfigurationProvider.Reauthenticate.Name,

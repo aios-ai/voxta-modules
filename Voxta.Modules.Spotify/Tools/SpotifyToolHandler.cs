@@ -62,9 +62,19 @@ internal sealed class SpotifyToolHandler(
                     throw new ModuleToolInputException("That selection is unknown or expired. Run spotify_search and copy the exact readable Selection value. A Spotify URI is accepted only when supplied directly by the user.");
                 if (operation == "queue_track" && parts[1] != "track")
                     throw new ModuleToolInputException("Only spotify:track: URIs can be queued with this tool.");
-                return operation == "queue_track"
-                    ? await Changed(await manager.QueueTrack(uri, token), $"Spotify accepted the queue request for {selected?.Selection ?? uri}.", token)
-                    : await Play(uri, parts[1], token);
+                if (operation == "queue_track")
+                {
+                    var queued = await manager.QueueTrack(uri, token);
+                    if (!queued) return await Changed(false, "", token);
+                    var note = $"Spotify accepted the queue request for {selected?.Selection ?? uri}.";
+                    var state = await manager.GetCurrentPlaybackState(token);
+                    if (manager.LastUserVisibleError == null && string.Equals(state?.RepeatState, "track", StringComparison.OrdinalIgnoreCase))
+                    {
+                        note += " Note: Spotify repeat mode is currently set to 'track' (single-track repeat), so the current track will keep repeating and the queued track will not start automatically until repeat mode is changed to 'off' or 'context'.";
+                    }
+                    return new(note, false);
+                }
+                return await Play(uri, parts[1], token);
             }
             case "volume":
             {
@@ -98,6 +108,17 @@ internal sealed class SpotifyToolHandler(
             case "skip":
             {
                 var direction = Choice(args, "direction", "next", "previous");
+                var state = await manager.GetCurrentPlaybackState(token);
+                if (manager.LastUserVisibleError != null) return Failure("Could not check Spotify playback state before skipping.");
+                if (state?.Device == null) return Failure(SpotifyManager.NoActiveDeviceMessage);
+                if (string.Equals(state.RepeatState, "track", StringComparison.OrdinalIgnoreCase))
+                {
+                    return new(
+                        $"Did not skip to the {direction} track because Spotify repeat mode is currently set to 'track' (single-track repeat), so skipping {direction} would only restart the current track from the beginning instead of changing songs. " +
+                        "If the user wants a different track, change repeat mode to 'off' or 'context' first (using spotify_repeat_mode if enabled, or ask the user to turn off single-track repeat in Spotify) before skipping. " +
+                        "If they only wanted to restart the current track from the beginning, use spotify_seek_playback with target='to_time' and value=0.",
+                        true);
+                }
                 return await Changed(await manager.SkipToPreviousOrNextTrack(direction, token), $"Skipped to the {direction} track.", token);
             }
             case "repeat_mode":
