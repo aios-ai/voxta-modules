@@ -1,3 +1,4 @@
+using Microsoft.AspNetCore.Http;
 using Voxta.Abstractions.Services.Agents;
 using Voxta.Modules.Spotify.Tools;
 using Voxta.Abstractions.Registration;
@@ -10,7 +11,10 @@ using Voxta.Modules.Tools;
 
 namespace Voxta.Modules.Spotify.Configuration;
 
-public class ModuleConfigurationProvider(IUnitOfWorkFactory unitOfWorkFactory, SpotifyOAuthFlows flows) : ModuleConfigurationProviderBase, IModuleConfigurationProvider
+public class ModuleConfigurationProvider(
+    IUnitOfWorkFactory unitOfWorkFactory,
+    SpotifyOAuthFlows flows,
+    IHttpContextAccessor? requestContext = null) : ModuleConfigurationProviderBase, IModuleConfigurationProvider
 {
     public static readonly FormInvokeActionField Reauthenticate = new()
     {
@@ -31,23 +35,12 @@ public class ModuleConfigurationProvider(IUnitOfWorkFactory unitOfWorkFactory, S
         return new() { Text = "Spotify authorization cleared. Reopen these settings, then click **Sign in** under **Spotify Account** to authorize again. Restart active chats after signing in." };
     }
     public static string[] FieldsRequiringReload => [ClientId.Name, ClientSecret.Name, SpotifyAccount.Name, "Tools", "SpotifyTools", "SpotifyToolsWithArguments", SpotifyToolsSettings.CardsFieldName, ModuleToolChatStyles.FieldName, SpeechDuckingMode.Name, SpeechDuckingVolumePercent.Name, SpeechDuckingReductionPercent.Name, SpecialPlaylists.Name];
-    public static readonly FormDocumentationField SpotifySetup = FormDocumentationField.Create("""
-        Create or open your application in the [Spotify Developer Dashboard](https://developer.spotify.com/dashboard/).
-        Add **both** redirect URIs to its settings:
-
-        - `http://127.0.0.1:5384/oauth-native-bounce.html` (desktop app)
-        - `http://127.0.0.1:5384/auth/modules/callback` (web browser)
-
-        Enter your Client ID and Client Secret below, save, then sign in to Spotify Account.
-        Voxta automatically supplies the correct callback for the client you use. For a different server address,
-        register both paths with that address; remote addresses require HTTPS and local HTTP must use `127.0.0.1` or `[::1]`.
-        """);
     public static readonly FormAuthorizeField SpotifyAccount = new()
     {
         Name = "SpotifyAccount",
         Label = "Spotify Account",
         Method = AuthorizationMethod.OAuth2,
-        Text = "Save your client credentials and register both redirect URLs above, then sign in here.",
+        Text = "Save your Client ID and Client Secret first, then click Sign in here to connect your Spotify account.",
     };
 
     public static readonly FormTextField ClientId = new()
@@ -126,11 +119,16 @@ Daily Mix 6="
         CancellationToken cancellationToken
     )
     {
+        var hasCredentials = !string.IsNullOrWhiteSpace(settings.GetOptional(ClientId))
+            && !string.IsNullOrWhiteSpace(settings.GetOptional(ClientSecret));
+        var isAuthorized = Guid.TryParse(settings.GetOptional(SpotifyAccount), out var tokenId) && tokenId != Guid.Empty;
+        var server = SpotifyRedirectUri.Describe(requestContext?.HttpContext?.Request);
+
         var fields = FormBuilder.Build(
-            SpotifySetup,
+            BuildSetupDocumentation(server, hasCredentials, isAuthorized),
             ClientId,
             ClientSecret,
-            SpotifyAccount,
+            BuildSpotifyAccountField(server, hasCredentials, isAuthorized),
             Reauthenticate,
             SpeechDuckingMode,
             SpeechDuckingVolumePercent,
@@ -140,5 +138,117 @@ Daily Mix 6="
             SpotifyToolsSettings.Styles.AsField()
         );
         return Task.FromResult(fields);
+    }
+
+    private static FormDocumentationField BuildSetupDocumentation(
+        SpotifyServerCallbacks server, bool hasCredentials, bool isAuthorized)
+    {
+        var sections = new List<string>();
+
+        if (hasCredentials && !isAuthorized)
+        {
+            sections.Add(
+                """
+                **Next step: Sign in to Spotify before closing.**
+
+                Your Client ID and Client Secret are saved, but your Spotify account is not connected yet. Click **Sign in** under **Spotify Account** below before clicking **Save & Close**.
+                """);
+        }
+
+        if (server.AddressIssue == SpotifyServerAddressIssue.Localhost)
+        {
+            sections.Add(
+                $"**Address warning:** You opened Voxta at `{server.CurrentOrigin}`, which Spotify blocks for sign-in. Open Voxta at `{server.SuggestedLocalOrigin}` instead before clicking **Sign in**.");
+        }
+        else if (server.AddressIssue == SpotifyServerAddressIssue.RemoteHttp)
+        {
+            sections.Add(
+                $"**Address warning:** You opened Voxta over plain HTTP at `{server.CurrentOrigin}`. Spotify blocks plain HTTP sign-in on remote or LAN addresses. To sign in, either open Voxta directly on the server machine at `{server.SuggestedLocalOrigin}`, or access Voxta over HTTPS and register your HTTPS Redirect URIs in Spotify.");
+        }
+
+        var originNote = server.AddressIssue switch
+        {
+            SpotifyServerAddressIssue.None when server.IsDetectedFromRequest =>
+                $"These URLs match your current Voxta server address (`{server.CurrentOrigin}`). Voxta automatically uses the right one depending on whether you sign in from the desktop app or a web browser.",
+            SpotifyServerAddressIssue.Localhost =>
+                $"These URLs use your server's current port with `127.0.0.1` because Spotify does not allow `localhost`.",
+            SpotifyServerAddressIssue.RemoteHttp =>
+                $"Use the `127.0.0.1` URLs above when signing in on the server machine, or replace `{server.SuggestedLocalOrigin}` with your HTTPS Voxta address when signing in remotely.",
+            _ =>
+                "If your Voxta server runs on a different port or address, replace `http://127.0.0.1:5384` with your server's address (use `127.0.0.1` or `[::1]` for local HTTP, or `https://` for remote addresses).",
+        };
+
+        var redirectList =
+            $"- `{server.DesktopCallback}` (Voxta Desktop app)\n" +
+            $"- `{server.BrowserCallback}` (web browser)";
+
+        if (!hasCredentials)
+        {
+            sections.Add(
+                $"""
+                **1. Configure your Spotify Developer app**
+                Create or open an app in the [Spotify Developer Dashboard](https://developer.spotify.com/dashboard/) and add **both** of these under **Redirect URIs**:
+
+                {redirectList}
+
+                {originNote}
+
+                **2. Save your credentials**
+                Enter your **Client ID** and **Client Secret** below, then click **Save & Install** (or **Save**). Voxta requires credentials to be saved before signing in.
+
+                **3. Sign in to Spotify**
+                After saving, stay on this page and click **Sign in** under **Spotify Account** below before clicking **Save & Close**.
+                """);
+        }
+        else if (!isAuthorized)
+        {
+            sections.Add(
+                $"""
+                Make sure **both** of these **Redirect URIs** are added in your [Spotify Developer Dashboard](https://developer.spotify.com/dashboard/):
+
+                {redirectList}
+
+                {originNote}
+                """);
+        }
+        else
+        {
+            sections.Add(
+                $"""
+                Your application in the [Spotify Developer Dashboard](https://developer.spotify.com/dashboard/) should include **both** of these **Redirect URIs**:
+
+                {redirectList}
+
+                {originNote}
+                """);
+        }
+
+        return FormDocumentationField.Create(string.Join("\n\n", sections));
+    }
+
+    private static FormAuthorizeField BuildSpotifyAccountField(
+        SpotifyServerCallbacks server, bool hasCredentials, bool isAuthorized)
+    {
+        var text = (hasCredentials, isAuthorized, server.AddressIssue) switch
+        {
+            (false, _, _) =>
+                "Enter your Client ID and Client Secret above and click Save & Install (or Save) first. Once saved, click Sign in here.",
+            (true, false, SpotifyServerAddressIssue.Localhost) =>
+                $"Not connected yet. Open Voxta at {server.SuggestedLocalOrigin} instead of {server.CurrentOrigin} (Spotify blocks localhost), then click Sign in here before closing.",
+            (true, false, SpotifyServerAddressIssue.RemoteHttp) =>
+                $"Not connected yet. Open Voxta over HTTPS (or at {server.SuggestedLocalOrigin} on the server machine), then click Sign in here before closing.",
+            (true, false, _) =>
+                "Your credentials are saved, but Spotify is not connected yet. Click Sign in here before clicking Save & Close.",
+            (true, true, _) =>
+                "Manage your connected Spotify account here. You can sign out or sign in again at any time.",
+        };
+
+        return new FormAuthorizeField
+        {
+            Name = SpotifyAccount.Name,
+            Label = SpotifyAccount.Label,
+            Method = SpotifyAccount.Method,
+            Text = text,
+        };
     }
 }

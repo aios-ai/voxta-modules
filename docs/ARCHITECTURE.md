@@ -287,7 +287,11 @@ contained an authorization code; the receiving route was the failure, rather tha
 `SpotifyModuleAuthorizationProvider` implements the SDK's `IOAuth2ModuleAuthorizationProvider`, registered by
 `AuthProviderType`. `Spotify Account` is a native `FormAuthorizeField`. Users enter Client ID and Client Secret,
 register both callback URLs shown in the documentation field in Spotify, save, and sign in. There is no auth-mode
-selector, redirect setting, token-file path, or module-owned HTTP listener.
+selector, redirect setting, token-file path, or module-owned HTTP listener. `ModuleConfigurationProvider` reads the
+active `IHttpContextAccessor` request to show redirect URIs matching the server's actual origin and port, warn when
+Voxta is opened via `localhost` or plain remote/LAN HTTP (which Spotify blocks), and prompt the user to click
+**Sign in** when credentials are saved without an authorized account token. Callback validation errors report the
+actual rejected URL and port-accurate remediation steps without hardcoding port `5384`.
 
 Voxta owns the account UI, OAuth state validation, callback handling, `ModulesAuthController`, and encrypted
 token persistence. The module owns the Spotify consent URL, scopes, token exchange, and refresh adapter.

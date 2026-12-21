@@ -51,7 +51,7 @@ public sealed class SpotifyModuleAuthorizationProvider(ILocalEncryptionProvider 
         cancellationToken.ThrowIfCancellationRequested();
         return Task.FromResult(token != null && (token.Expires > DateTimeOffset.UtcNow || token.EncryptedRefreshToken != null)
             ? new AuthorizationStatus("Spotify authorization is stored securely by Voxta.", AuthorizationFlowStatus.Authorized, token.Name, token.Expires)
-            : new AuthorizationStatus("Register both redirect URLs shown above in your Spotify application, save your client credentials, then sign in here. Desktop or browser is selected automatically.", AuthorizationFlowStatus.Undefined));
+            : new AuthorizationStatus(BuildUnsignedInstructions(config), AuthorizationFlowStatus.Undefined));
     }
 
     public Task<string> GetOAuth2AuthorizationUrlAsync(IAuthenticationContext auth, StaticSettingsSource config,
@@ -60,13 +60,31 @@ public sealed class SpotifyModuleAuthorizationProvider(ILocalEncryptionProvider 
         ValidateField(field);
         cancellationToken.ThrowIfCancellationRequested();
         if (!Uri.TryCreate(returnUrl, UriKind.Absolute, out var redirect))
+        {
+            logger?.LogWarning("Rejected Spotify OAuth sign-in because Voxta supplied a non-absolute returnUrl: {ReturnUrl}", returnUrl);
             throw new InvalidOperationException("Voxta supplied an invalid Spotify OAuth callback address.");
+        }
         if (SpotifyRedirectUri.GetError(redirect) is { } redirectError)
+        {
+            logger?.LogWarning("Rejected Spotify OAuth callback {CallbackUrl}: {Reason}", redirect.AbsoluteUri, redirectError);
             throw new InvalidOperationException(redirectError);
+        }
         var request = requestContext.HttpContext?.Request;
-        if (request == null || !Uri.TryCreate($"{request.Scheme}://{request.Host}/", UriKind.Absolute, out var origin) ||
-            !string.Equals(origin.GetLeftPart(UriPartial.Authority), redirect.GetLeftPart(UriPartial.Authority), StringComparison.OrdinalIgnoreCase))
-            throw new InvalidOperationException("The Spotify callback must use the same server origin as the Voxta sign-in request.");
+        if (request == null || !Uri.TryCreate($"{request.Scheme}://{request.Host}/", UriKind.Absolute, out var origin))
+        {
+            logger?.LogWarning("Rejected Spotify OAuth sign-in because HTTP request origin was unavailable for callback {CallbackUrl}", redirect.AbsoluteUri);
+            throw new InvalidOperationException("Spotify sign-in must be started through Voxta's web or desktop module settings.");
+        }
+        var requestOrigin = origin.GetLeftPart(UriPartial.Authority);
+        var redirectOrigin = redirect.GetLeftPart(UriPartial.Authority);
+        if (!string.Equals(requestOrigin, redirectOrigin, StringComparison.OrdinalIgnoreCase))
+        {
+            logger?.LogWarning("Rejected Spotify OAuth callback {CallbackUrl} because its origin {RedirectOrigin} does not match request origin {RequestOrigin}",
+                redirect.AbsoluteUri, redirectOrigin, requestOrigin);
+            throw new InvalidOperationException(
+                $"The Spotify sign-in callback address ({redirectOrigin}) does not match the Voxta server address handling this request ({requestOrigin}). " +
+                $"Open Voxta directly at {requestOrigin} and click Sign in again.");
+        }
         if (string.IsNullOrWhiteSpace(state)) throw new InvalidOperationException("Voxta did not supply OAuth state. Start authorization again from the Spotify Account field.");
         var credentials = Credentials(config);
         var url = new LoginRequest(redirect, credentials.ClientId, LoginRequest.ResponseType.Code)
@@ -119,6 +137,25 @@ public sealed class SpotifyModuleAuthorizationProvider(ILocalEncryptionProvider 
         var secret = encryption.Decrypt(config.GetRequired(ModuleConfigurationProvider.ClientSecret));
         var fingerprint = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(clientId + "\0" + secret)));
         return (clientId, secret, fingerprint);
+    }
+
+    private string BuildUnsignedInstructions(StaticSettingsSource config)
+    {
+        var hasCredentials = !string.IsNullOrWhiteSpace(config.GetOptional(ModuleConfigurationProvider.ClientId))
+            && !string.IsNullOrWhiteSpace(config.GetOptional(ModuleConfigurationProvider.ClientSecret));
+        if (!hasCredentials)
+            return "Enter your Client ID and Client Secret above and click Save & Install (or Save) first. Once saved, click Sign in here.";
+
+        var server = SpotifyRedirectUri.Describe(requestContext.HttpContext?.Request);
+        return server.AddressIssue switch
+        {
+            SpotifyServerAddressIssue.Localhost =>
+                $"Your credentials are saved, but Spotify blocks sign-in from {server.CurrentOrigin}. Open Voxta at {server.SuggestedLocalOrigin} instead, then click Sign in here before closing.",
+            SpotifyServerAddressIssue.RemoteHttp =>
+                $"Your credentials are saved, but Spotify blocks plain HTTP sign-in from {server.CurrentOrigin}. Open Voxta over HTTPS, or at {server.SuggestedLocalOrigin} on the server machine, then click Sign in here before closing.",
+            _ =>
+                "Your credentials are saved, but Spotify is not connected yet. Click Sign in here before clicking Save & Close.",
+        };
     }
 
     private static void ValidateField(string field)

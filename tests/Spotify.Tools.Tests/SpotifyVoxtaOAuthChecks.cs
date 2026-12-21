@@ -39,6 +39,43 @@ internal static class SpotifyVoxtaOAuthChecks
             "http://127.0.0.1:5384/oauth-native-bounce.html?code=x", "http://127.0.0.1:5385/auth/modules/callback",
             "https://elsewhere.example/auth/modules/callback",
         }) await Throws<InvalidOperationException>(() => f.Begin(callback));
+
+        // Verify actionable, port-accurate error messages for localhost, remote HTTP, unexpected path, and origin mismatch.
+        var localhostEx = await Throws<InvalidOperationException>(() => f.Begin("http://localhost:5390/auth/modules/callback"));
+        Check(localhostEx.Message.Contains("localhost") && localhostEx.Message.Contains("http://127.0.0.1:5390") && !localhostEx.Message.Contains("5384"), "Localhost error must name actual port and 127.0.0.1");
+        var lanEx = await Throws<InvalidOperationException>(() => f.Begin("http://192.168.1.50:5391/auth/modules/callback"));
+        Check(lanEx.Message.Contains("http://192.168.1.50:5391") && lanEx.Message.Contains("HTTPS") && lanEx.Message.Contains("http://127.0.0.1:5391") && !lanEx.Message.Contains("5384"), "Remote HTTP error must explain HTTPS and actual local port");
+        var badPathEx = await Throws<InvalidOperationException>(() => f.Begin("http://127.0.0.1:5392/wrong/path"));
+        Check(badPathEx.Message.Contains("http://127.0.0.1:5392/wrong/path") && badPathEx.Message.Contains("http://127.0.0.1:5392/auth/modules/callback") && !badPathEx.Message.Contains("5384"), "Unexpected path error must reference actual origin");
+        var userInfoEx = await Throws<InvalidOperationException>(() => f.Begin("http://secret@127.0.0.1:5392/auth/modules/callback"));
+        Check(!userInfoEx.Message.Contains("secret") && userInfoEx.Message.Contains("user info"), "User info must not be echoed in error message");
+        var originMismatchEx = await Throws<InvalidOperationException>(() => f.Begin("http://127.0.0.1:5385/auth/modules/callback"));
+        Check(originMismatchEx.Message.Contains("http://127.0.0.1:5385") && originMismatchEx.Message.Contains("http://127.0.0.1:5384"), "Origin mismatch error must include both origins");
+
+        // Custom loopback ports (IPv4 and IPv6) must authorize and exchange end-to-end.
+        f.Request.HttpContext!.Request.Scheme = "http";
+        f.Request.HttpContext.Request.Host = new HostString("127.0.0.1", 5395);
+        foreach (var callback in new[] { "http://127.0.0.1:5395/oauth-native-bounce.html", "http://127.0.0.1:5395/auth/modules/callback" })
+        {
+            await f.Begin(callback);
+            await f.Exchange();
+            Check(f.OAuth.Redirect == new Uri(callback), "Custom loopback port callback lost");
+        }
+        f.Request.HttpContext.Request.Host = new HostString("[::1]", 5396);
+        await f.Begin("http://[::1]:5396/auth/modules/callback");
+        await f.Exchange();
+        Check(f.OAuth.Redirect == new Uri("http://[::1]:5396/auth/modules/callback"), "IPv6 loopback custom port lost");
+
+        // Authorization status guidance adapts to unsaved credentials, localhost, remote HTTP, and saved-unsigned states.
+        var unsavedStatus = await f.Provider().GetAuthorizationStatusAsync(f.Auth, new StaticSettingsSource(new()), Field, null, default);
+        Check(unsavedStatus.Status == AuthorizationFlowStatus.Undefined && unsavedStatus.Instructions!.Contains("Save & Install"), "Unsaved status should prompt saving first");
+        f.Request.HttpContext.Request.Host = new HostString("localhost", 5397);
+        var localhostStatus = await f.Provider().GetAuthorizationStatusAsync(f.Auth, f.Settings, Field, null, default);
+        Check(localhostStatus.Instructions!.Contains("http://localhost:5397") && localhostStatus.Instructions.Contains("http://127.0.0.1:5397"), "Localhost status should warn before sign-in");
+        f.Request.HttpContext.Request.Host = new HostString("127.0.0.1", 5397);
+        var readyStatus = await f.Provider().GetAuthorizationStatusAsync(f.Auth, f.Settings, Field, null, default);
+        Check(readyStatus.Instructions!.Contains("Click Sign in here before clicking Save & Close"), "Ready-to-sign-in status should prompt user before closing");
+
         await Throws<InvalidOperationException>(() => f.Provider().GetOAuth2AuthorizationUrlAsync(f.Auth, f.Settings, "WrongField", "state", SpotifyRedirectUri.DesktopDefault, default));
         f.Request.HttpContext!.Request.Scheme = "https";
         f.Request.HttpContext.Request.Host = new HostString("voxta.example");
@@ -48,7 +85,7 @@ internal static class SpotifyVoxtaOAuthChecks
         await Throws<InvalidOperationException>(() => f.Provider().GetOAuth2AuthorizationUrlAsync(f.Auth, f.Settings, Field, "", "https://voxta.example/auth/modules/callback", default));
         f.Request.HttpContext!.Request.RouteValues.Clear();
         await Throws<InvalidOperationException>(() => f.Begin("https://voxta.example/auth/modules/callback"));
-        Console.WriteLine("PASS callback path, origin, scheme, field, state and request-context validation");
+        Console.WriteLine("PASS callback path, origin, scheme, custom ports, actionable errors, field, state and request-context validation");
 
         f = new();
         var firstModule = f.Module;
@@ -160,9 +197,9 @@ internal static class SpotifyVoxtaOAuthChecks
     }
 
     private static void Check(bool condition, string message) { if (!condition) throw new Exception(message); }
-    private static async Task Throws<T>(Func<Task> run) where T : Exception
+    private static async Task<T> Throws<T>(Func<Task> run) where T : Exception
     {
-        try { await run(); } catch (T) { return; }
+        try { await run(); } catch (T ex) { return ex; }
         throw new Exception("Expected " + typeof(T).Name);
     }
 

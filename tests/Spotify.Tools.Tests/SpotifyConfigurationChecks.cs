@@ -1,4 +1,5 @@
 using System.Text.Json;
+using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.Logging.Abstractions;
 using Voxta.Abstractions.Registration;
 using Voxta.Model.Shared;
@@ -129,7 +130,43 @@ internal static class SpotifyConfigurationChecks
         Check(fields.OfType<FormAuthorizeField>().Single().Name == "SpotifyAccount", "Missing account field");
         Check(fields.OfType<FormInvokeActionField>().Single().Name == ModuleConfigurationProvider.Reauthenticate.Name,
             "Missing native Spotify authorization recovery button");
-        Check(fields.OfType<FormDocumentationField>().Any(f => f.Value.Contains(SpotifyRedirectUri.DesktopDefault) && f.Value.Contains(SpotifyRedirectUri.VoxtaDefault)), "Both callbacks must be explained");
+        var defaultDoc = fields.OfType<FormDocumentationField>().Single().Value;
+        Check(defaultDoc.Contains(SpotifyRedirectUri.DesktopDefault) && defaultDoc.Contains(SpotifyRedirectUri.VoxtaDefault), "Both callbacks must be explained");
+        Check(defaultDoc.Contains("Save & Install") && !defaultDoc.Contains("Next step: Sign in"), "Fresh install must guide saving before sign-in");
+
+        // Dynamic server origin detection for custom ports, IPv6 loopback, HTTPS, localhost, and remote HTTP.
+        var customPortContext = RequestContext("http", "127.0.0.1:5390");
+        var savedNoToken = new StaticSettingsSource(new() { ["ClientId"] = "client-id", ["ClientSecret"] = "encrypted:secret" });
+        var afterSaveFields = await new ModuleConfigurationProvider(null!, new SpotifyOAuthFlows(), customPortContext).GetModuleConfigurationFieldsAsync(null!, savedNoToken, default);
+        var afterSaveDoc = afterSaveFields.OfType<FormDocumentationField>().Single().Value;
+        var afterSaveAccount = afterSaveFields.OfType<FormAuthorizeField>().Single();
+        Check(afterSaveDoc.Contains("http://127.0.0.1:5390/oauth-native-bounce.html") && afterSaveDoc.Contains("http://127.0.0.1:5390/auth/modules/callback"), "Custom server port callbacks missing");
+        Check(!afterSaveDoc.Contains("5384"), "Hardcoded default port leaked into custom-port setup docs");
+        Check(afterSaveDoc.Contains("Next step: Sign in to Spotify before closing") && afterSaveAccount.Text!.Contains("Save & Close"), "Saved-but-unsigned state must prompt user to sign in");
+
+        var savedWithToken = new StaticSettingsSource(new() { ["ClientId"] = "client-id", ["ClientSecret"] = "encrypted:secret", ["SpotifyAccount"] = Guid.NewGuid().ToString() });
+        var authorizedFields = await new ModuleConfigurationProvider(null!, new SpotifyOAuthFlows(), customPortContext).GetModuleConfigurationFieldsAsync(null!, savedWithToken, default);
+        var authorizedDoc = authorizedFields.OfType<FormDocumentationField>().Single().Value;
+        Check(!authorizedDoc.Contains("Next step: Sign in") && authorizedDoc.Contains("http://127.0.0.1:5390/auth/modules/callback"), "Signed-in state should not show unsigned action prompt");
+
+        var ipv6Fields = await new ModuleConfigurationProvider(null!, new SpotifyOAuthFlows(), RequestContext("http", "[::1]:5391")).GetModuleConfigurationFieldsAsync(null!, empty, default);
+        var ipv6Doc = ipv6Fields.OfType<FormDocumentationField>().Single().Value;
+        Check(ipv6Doc.Contains("http://[::1]:5391/oauth-native-bounce.html") && ipv6Doc.Contains("http://[::1]:5391/auth/modules/callback") && !ipv6Doc.Contains("Address warning"), "IPv6 loopback should be accepted without warning");
+
+        var httpsFields = await new ModuleConfigurationProvider(null!, new SpotifyOAuthFlows(), RequestContext("https", "voxta.example.com")).GetModuleConfigurationFieldsAsync(null!, empty, default);
+        var httpsDoc = httpsFields.OfType<FormDocumentationField>().Single().Value;
+        Check(httpsDoc.Contains("https://voxta.example.com/oauth-native-bounce.html") && httpsDoc.Contains("https://voxta.example.com/auth/modules/callback") && !httpsDoc.Contains("Address warning"), "HTTPS origin callbacks missing");
+
+        var localhostFields = await new ModuleConfigurationProvider(null!, new SpotifyOAuthFlows(), RequestContext("http", "localhost:5392")).GetModuleConfigurationFieldsAsync(null!, savedNoToken, default);
+        var localhostDoc = localhostFields.OfType<FormDocumentationField>().Single().Value;
+        var localhostAccount = localhostFields.OfType<FormAuthorizeField>().Single();
+        Check(localhostDoc.Contains("Address warning") && localhostDoc.Contains("http://localhost:5392") && localhostDoc.Contains("http://127.0.0.1:5392/auth/modules/callback") && !localhostDoc.Contains("5384"), "Localhost warning and port-preserving loopback URLs missing");
+        Check(localhostAccount.Text!.Contains("http://127.0.0.1:5392"), "Localhost guidance missing from Spotify Account field");
+
+        var lanHttpFields = await new ModuleConfigurationProvider(null!, new SpotifyOAuthFlows(), RequestContext("http", "192.168.1.50:5393")).GetModuleConfigurationFieldsAsync(null!, savedNoToken, default);
+        var lanHttpDoc = lanHttpFields.OfType<FormDocumentationField>().Single().Value;
+        Check(lanHttpDoc.Contains("Address warning") && lanHttpDoc.Contains("http://192.168.1.50:5393") && lanHttpDoc.Contains("HTTPS") && lanHttpDoc.Contains("http://127.0.0.1:5393/auth/modules/callback") && !lanHttpDoc.Contains("5384"), "Remote HTTP warning missing");
+
         foreach (var name in new[] { "AuthorizationMode", "VoxtaRedirectUri", "RedirectUri", "TokenPath", "MatchFilterWakeWord", "Actions" })
             Check(fields.All(f => f.Name != name), "Obsolete authentication setting still displayed: " + name);
         var obsolete = new StaticSettingsSource(new()
@@ -148,7 +185,14 @@ internal static class SpotifyConfigurationChecks
         Check(saved.All(c => c.Arguments == SpotifyToolCatalog.DescribeArguments(c.Name)), "Migrated arguments missing");
         Check(saved.Length == 16 && saved.All(t => t.Name != "spotify_connect"), "Removed connect card retained");
         Check(saved.Single(t => t.Name == "spotify_skip").Disabled == "true", "Existing tool preference lost");
-        Console.WriteLine("PASS tool cards, editable descriptions, defaults, saved settings, and single-flow authentication configuration");
+        Console.WriteLine("PASS tool cards, editable descriptions, defaults, saved settings, dynamic server URLs, and single-flow authentication configuration");
+    }
+    private static IHttpContextAccessor RequestContext(string scheme, string host)
+    {
+        var context = new DefaultHttpContext();
+        context.Request.Scheme = scheme;
+        context.Request.Host = new HostString(host);
+        return new HttpContextAccessor { HttpContext = context };
     }
     private static void Check(bool condition, string message) { if (!condition) throw new Exception(message); }
 }
